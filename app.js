@@ -72,6 +72,20 @@ async function empujar(env, origin, solo) {
 const SW = `self.addEventListener('push', e => e.waitUntil(self.registration.showNotification('💈 Nueva solicitud de turno', { body: 'Tocá para verla en el panel.', icon: '/logo.png', tag: 'turno', renotify: true })));
 self.addEventListener('notificationclick', e => { e.notification.close(); e.waitUntil(clients.openWindow('/admin')); });`;
 
+// Resumen arriba del panel
+const RESUMEN = `<script>
+(function(){
+  const caja=document.createElement('div');caja.style.cssText='display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;max-width:860px;margin:.8rem auto 0;padding:0 1.1rem';
+  document.querySelector('#tabs').before(caja);
+  async function cargar(){
+    if(document.querySelector('#app').hidden)return;
+    try{const d=await api('stats');
+      caja.replaceChildren(...[['Clientes',d.clientes],['Solicitudes',d.solicitudes],['Agendados',d.agendados]].map(x=>h('div',{class:'item',style:'margin:0;padding:.6rem;text-align:center;gap:0'},h('b',{style:'font-size:1.5rem'},x[1]),h('span',{class:'muted',style:'font-size:.85rem'},x[0]))))}catch(e){}
+  }
+  let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(cargar,400)}).observe(document.querySelector('#body'),{childList:true,subtree:true});
+})();
+</script>`;
+
 // Este código corre en el panel
 const BOTON = `<script>
 (function(){
@@ -148,6 +162,13 @@ export default {
       return Response.json({ ok: true });
     }
 
+    if (p === '/api/admin/stats') {
+      const check = await base.fetch(new Request(url.origin + '/api/admin/me', { headers: req.headers }), env, ctx);
+      if (!check.ok) return check;
+      const d = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM customers) AS clientes, (SELECT COUNT(*) FROM bookings WHERE status='pendiente') AS solicitudes, (SELECT COUNT(*) FROM bookings WHERE status='confirmado') AS agendados").first();
+      return Response.json(d);
+    }
+
     // Aviso cuando entra una solicitud
     if (p === '/api/book' && req.method === 'POST') {
       const copy = req.clone();
@@ -179,7 +200,9 @@ export default {
       html = html.replace("btn('Renombrar','ghost'", () =>
         "btn('Eliminar','ghost',()=>{if(confirm('¿Eliminar a '+c.name+' y todos sus turnos? No se puede deshacer.'))api('customers/delete','POST',{id:c.id}).then(()=>{notify('Cliente eliminado.');load()}).catch(fail)}),btn('Renombrar','ghost'");
     }
-    if (p === '/admin') html = html.replace('</head>', () => '<link rel="manifest" href="/admin.webmanifest"></head>').replace('</body>', () => BOTON + '</body>');
+    if (p === '/admin') html = html.replace('</head>', () => '<link rel="manifest" href="/admin.webmanifest"></head>').replace('</body>', () => BOTON + RESUMEN + '</body>');
+    if (p === '/admin') html = html.replace("h('div',{class:'acts'},acts));", () =>
+      "b.status==='pendiente'?h('div',{class:'muted'},'Enviada: '+new Intl.DateTimeFormat('es-AR',{timeZone:'America/Argentina/San_Juan',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(b.created_at))):null,h('div',{class:'acts'},acts));");
     return new Response(html, res);
   }
 };
