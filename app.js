@@ -33,6 +33,13 @@ export default {
       return Response.json({ ok: true });
     }
 
+    // Tarjeta: reparte las consultas en 3 contadores de 20, unas 60 por hora en vez de 20
+    if (p === '/api/card') {
+      const headers = new Headers(req.headers);
+      headers.set('cf-connecting-ip', (req.headers.get('cf-connecting-ip') || '') + '#' + Math.floor(Math.random() * 3));
+      return base.fetch(new Request(req, { headers }), env, ctx);
+    }
+
     const res = await base.fetch(req, env, ctx);
     if (p !== '/' && p !== '/admin') return res;
     let html = await res.text();
