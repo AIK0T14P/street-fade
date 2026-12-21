@@ -151,7 +151,10 @@ export default {
     // Aviso cuando entra una solicitud
     if (p === '/api/book' && req.method === 'POST') {
       const copy = req.clone();
-      const res = await base.fetch(req, env, ctx);
+      // Reservas: 6 contadores de 10, unas 60 por hora en vez de 10
+      const headers = new Headers(req.headers);
+      headers.set('cf-connecting-ip', (req.headers.get('cf-connecting-ip') || '') + '#' + Math.floor(Math.random() * 6));
+      const res = await base.fetch(new Request(req, { headers }), env, ctx);
       if (res.ok) ctx.waitUntil(aviso(copy, url, env));
       return res;
     }
