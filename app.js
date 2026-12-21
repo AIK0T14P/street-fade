@@ -5,6 +5,102 @@ const LOGO = 'iVBORw0KGgoAAAANSUhEUgAAArwAAAG0CAMAAADn3wSBAAABgFBMVEUqIBplKhOnkm
 const IG = '<div class="card f"><h3>Instagram</h3><p>@lucianoo.bmx</p><a class="btn ghost small" href="https://www.instagram.com/lucianoo.bmx/" target="_blank" rel="noopener">Ver Instagram</a></div>';
 const IMG = '<img src="/logo.png" alt="Street Fade Barber Studio" width="700" height="436" style="width:min(100%,360px);height:auto;align-self:center;margin-bottom:2rem">';
 
+async function aviso(req, url, env) {
+  try {
+    const b = await req.json();
+    if (b.website) return; // trampa para bots
+    await empujar(env, url.origin);
+    if (!env.TELEGRAM_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+    const svc = await env.DB.prepare('SELECT name FROM services WHERE id=?').bind(String(b.service)).first();
+    const corto = (t, n) => String(t || '').trim().slice(0, n);
+    const text = [
+      '💈 Nueva solicitud de turno',
+      corto(b.name, 80) + ' · ' + corto(b.phone, 25),
+      svc ? svc.name : corto(b.service, 80),
+      String(b.date).split('-').reverse().join('/') + ' a las ' + b.time + ' h',
+      b.note ? 'Comentario: ' + corto(b.note, 300) : '',
+      'Aceptar o rechazar: ' + url.origin + '/admin'
+    ].filter(Boolean).join('\n');
+    // Se pueden poner varios destinatarios separados por coma
+    for (const id of env.TELEGRAM_CHAT_ID.split(',')) {
+      const r = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_TOKEN.trim() + '/sendMessage', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chat_id: id.trim(), text })
+      });
+      if (!r.ok) console.error('Telegram', r.status, await r.text());
+    }
+  } catch (e) { console.error(e); }
+}
+
+/* ---------- Notificaciones del navegador ---------- */
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const txt = o => b64u(new TextEncoder().encode(JSON.stringify(o)));
+const ALG = { name: 'ECDSA', namedCurve: 'P-256' };
+
+// Crea las tablas y las claves la primera vez, sin tocar la consola
+async function claves(env) {
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS push_keys (id INTEGER PRIMARY KEY, pub TEXT NOT NULL, priv TEXT NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY)')
+  ]);
+  let k = await env.DB.prepare('SELECT pub,priv FROM push_keys WHERE id=1').first();
+  if (!k) {
+    const par = await crypto.subtle.generateKey(ALG, true, ['sign', 'verify']);
+    await env.DB.prepare('INSERT OR IGNORE INTO push_keys(id,pub,priv) VALUES(1,?,?)')
+      .bind(b64u(await crypto.subtle.exportKey('raw', par.publicKey)), JSON.stringify(await crypto.subtle.exportKey('jwk', par.privateKey))).run();
+    k = await env.DB.prepare('SELECT pub,priv FROM push_keys WHERE id=1').first();
+  }
+  return k;
+}
+
+// Manda un aviso vacío: no viajan datos del cliente
+async function empujar(env, origin, solo) {
+  try {
+    const k = await claves(env);
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(k.priv), ALG, false, ['sign']);
+    const subs = solo ? [{ endpoint: solo }] : (await env.DB.prepare('SELECT endpoint FROM push_subs LIMIT 20').all()).results;
+    await Promise.all(subs.map(async ({ endpoint }) => {
+      const data = txt({ typ: 'JWT', alg: 'ES256' }) + '.' + txt({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 43200, sub: origin });
+      const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(data));
+      const r = await fetch(endpoint, { method: 'POST', headers: { authorization: 'vapid t=' + data + '.' + b64u(sig) + ', k=' + k.pub, ttl: '86400', urgency: 'high' } });
+      if (r.status === 404 || r.status === 410) await env.DB.prepare('DELETE FROM push_subs WHERE endpoint=?').bind(endpoint).run();
+      else if (!r.ok) console.error('Push', r.status, await r.text());
+    }));
+  } catch (e) { console.error(e); }
+}
+
+const SW = `self.addEventListener('push', e => e.waitUntil(self.registration.showNotification('💈 Nueva solicitud de turno', { body: 'Tocá para verla en el panel.', icon: '/logo.png', tag: 'turno', renotify: true })));
+self.addEventListener('notificationclick', e => { e.notification.close(); e.waitUntil(clients.openWindow('/admin')); });`;
+
+// Este código corre en el panel
+const BOTON = `<script>
+(function(){
+  const b=document.createElement('button');b.type='button';b.className='btn ghost small';b.textContent='Activar avisos';
+  document.querySelector('#out').before(b);
+  const soportado='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+  const registro=()=>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready);
+  if(soportado)registro().then(r=>r.pushManager.getSubscription()).then(s=>{if(s&&Notification.permission==='granted')b.textContent='Desactivar avisos'}).catch(()=>{});
+  b.addEventListener('click',async()=>{
+    if(!soportado){notify('Este navegador no permite avisos. En iPhone, primero agregá el panel a la pantalla de inicio.');return}
+    b.disabled=true;
+    try{
+      if(await Notification.requestPermission()!=='granted')throw new Error('Tenés que permitir las notificaciones en el navegador.');
+      const r=await registro(),actual=await r.pushManager.getSubscription();
+      if(actual&&b.textContent==='Desactivar avisos'){
+        await api('push/off','POST',{endpoint:actual.endpoint});await actual.unsubscribe();
+        b.textContent='Activar avisos';notify('Avisos desactivados en este dispositivo.');
+      }else{
+        const k=(await api('push/key')).key.replace(/-/g,'+').replace(/_/g,'/');
+        const s=actual||await r.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(k),c=>c.charCodeAt(0))});
+        await api('push/on','POST',{endpoint:s.endpoint});
+        b.textContent='Desactivar avisos';notify('Avisos activados. Te tiene que llegar uno de prueba.');
+      }
+    }catch(e){notify(e.message)}
+    b.disabled=false;
+  });
+})();
+</script>`;
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url), p = url.pathname;
@@ -33,6 +129,33 @@ export default {
       return Response.json({ ok: true });
     }
 
+    if (p === '/sw.js') return new Response(SW, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } });
+    if (p === '/admin.webmanifest') return Response.json({ name: 'Panel Street Fade', short_name: 'Street Fade', start_url: '/admin', display: 'standalone', background_color: '#000000', theme_color: '#000000', icons: [{ src: '/logo.png', sizes: '700x436', type: 'image/png' }] });
+
+    if (p.startsWith('/api/admin/push/')) {
+      const origin = req.headers.get('origin');
+      if (origin && new URL(origin).host !== url.host) return Response.json({ error: 'Origen no permitido' }, { status: 403 });
+      const check = await base.fetch(new Request(url.origin + '/api/admin/me', { headers: req.headers }), env, ctx);
+      if (!check.ok) return check;
+      const k = await claves(env);
+      if (p === '/api/admin/push/key') return Response.json({ key: k.pub });
+      const endpoint = String((await req.json().catch(() => ({}))).endpoint || '');
+      if (!endpoint.startsWith('https://')) return Response.json({ error: 'Datos inválidos' }, { status: 400 });
+      if (p === '/api/admin/push/on') {
+        await env.DB.prepare('INSERT OR IGNORE INTO push_subs(endpoint) VALUES(?)').bind(endpoint).run();
+        ctx.waitUntil(empujar(env, url.origin, endpoint));
+      } else await env.DB.prepare('DELETE FROM push_subs WHERE endpoint=?').bind(endpoint).run();
+      return Response.json({ ok: true });
+    }
+
+    // Aviso cuando entra una solicitud
+    if (p === '/api/book' && req.method === 'POST') {
+      const copy = req.clone();
+      const res = await base.fetch(req, env, ctx);
+      if (res.ok) ctx.waitUntil(aviso(copy, url, env));
+      return res;
+    }
+
     // Tarjeta: reparte las consultas en 3 contadores de 20, unas 60 por hora en vez de 20
     if (p === '/api/card') {
       const headers = new Headers(req.headers);
@@ -53,6 +176,7 @@ export default {
       html = html.replace("btn('Renombrar','ghost'", () =>
         "btn('Eliminar','ghost',()=>{if(confirm('¿Eliminar a '+c.name+' y todos sus turnos? No se puede deshacer.'))api('customers/delete','POST',{id:c.id}).then(()=>{notify('Cliente eliminado.');load()}).catch(fail)}),btn('Renombrar','ghost'");
     }
+    if (p === '/admin') html = html.replace('</head>', () => '<link rel="manifest" href="/admin.webmanifest"></head>').replace('</body>', () => BOTON + '</body>');
     return new Response(html, res);
   }
 };
