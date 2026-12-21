@@ -1,0 +1,8 @@
+{
+  "name": "patas",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "streetfade", "database_id": "PEGAR_ID_ACA" }
+  ]
+}
