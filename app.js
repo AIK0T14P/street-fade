@@ -80,7 +80,7 @@ const RESUMEN = `<script>
   async function cargar(){
     if(document.querySelector('#app').hidden)return;
     try{const d=await api('stats');
-      caja.replaceChildren(...[['Clientes',d.clientes],['Solicitudes',d.solicitudes],['Agendados',d.agendados]].map(x=>h('div',{class:'item',style:'margin:0;padding:.6rem;text-align:center;gap:0'},h('b',{style:'font-size:1.5rem'},x[1]),h('span',{class:'muted',style:'font-size:.85rem'},x[0]))))}catch(e){}
+      caja.replaceChildren(...[['Solicitudes',d.solicitudes],['Agendados',d.agendados],['Clientes',d.clientes]].map(x=>h('div',{class:'item',style:'margin:0;padding:.6rem;text-align:center;gap:0'},h('b',{style:'font-size:1.5rem'},x[1]),h('span',{class:'muted',style:'font-size:.85rem'},x[0]))))}catch(e){}
   }
   let t;new MutationObserver(()=>{clearTimeout(t);t=setTimeout(cargar,400)}).observe(document.querySelector('#body'),{childList:true,subtree:true});
 })();
@@ -114,6 +114,9 @@ const BOTON = `<script>
   });
 })();
 </script>`;
+
+// La tarjeta se reinicia sola: con premio a los 10, el corte 11 vuelve a ser el 1
+const vuelta = (n, max) => n > 0 ? (n - 1) % max + 1 : 0;
 
 export default {
   async fetch(req, env, ctx) {
@@ -184,7 +187,21 @@ export default {
     if (p === '/api/card') {
       const headers = new Headers(req.headers);
       headers.set('cf-connecting-ip', (req.headers.get('cf-connecting-ip') || '') + '#' + Math.floor(Math.random() * 3));
-      return base.fetch(new Request(req, { headers }), env, ctx);
+      const r = await base.fetch(new Request(req, { headers }), env, ctx);
+      if (!r.ok) return r;
+      const d = await r.json();
+      d.cuts = vuelta(d.cuts, d.free_at);
+      return Response.json(d, r);
+    }
+
+    // Lista de clientes del panel con la misma cuenta que ve el cliente
+    if (p === '/api/admin/customers' && req.method === 'GET') {
+      const r = await base.fetch(req, env, ctx);
+      if (!r.ok) return r;
+      const d = await r.json();
+      const fila = await env.DB.prepare("SELECT value FROM settings WHERE key='loyalty_free_at'").first();
+      d.items.forEach(c => { c.cuts = vuelta(c.cuts, +(fila && fila.value) || 10); });
+      return Response.json(d, r);
     }
 
     const res = await base.fetch(req, env, ctx);
