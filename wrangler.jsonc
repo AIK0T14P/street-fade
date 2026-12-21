@@ -1,6 +1,6 @@
 {
   "name": "patas",
-  "main": "worker.js",
+  "main": "app.js",
   "compatibility_date": "2026-12-01",
   "d1_databases": [
     { "binding": "DB", "database_name": "streetfade", "database_id": "c6e6fe22-e074-4215-bfae-3b1c5414c0ac" }
