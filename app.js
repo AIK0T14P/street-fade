@@ -115,8 +115,36 @@ const BOTON = `<script>
 })();
 </script>`;
 
-// La tarjeta se reinicia sola: con premio a los 10, el corte 11 vuelve a ser el 1
-const vuelta = (n, max) => n > 0 ? (n - 1) % max + 1 : 0;
+// La tarjeta se reinicia sola: al hacerse el corte 10 (el gratis) vuelve a 0
+const vuelta = (n, max) => n > 0 ? n % max : 0;
+
+// En la web: el descuento es solo en el corte 5 y el gratis es el 10
+const TARJETA = `<script>
+(function(){
+  const antes=showCard;
+  showCard=function(c){
+    antes(c);
+    const sig=c.cuts+1;
+    document.querySelector('#cardIntro').textContent='Tu corte número '+c.discount_at+' tiene '+c.discount_pct+'% de descuento y el número '+c.free_at+' es gratis.';
+    document.querySelector('#lNext').textContent=
+      c.cuts>=c.free_at?'¡Completaste la tarjeta! Este corte es GRATIS.'
+      :sig===c.free_at?'¡Tu próximo corte es GRATIS!'
+      :sig===c.discount_at?'¡Tu próximo corte tiene '+c.discount_pct+'% de descuento!'
+      :sig<c.discount_at?'Te faltan '+(c.discount_at-c.cuts)+' corte(s) para llegar al del '+c.discount_pct+'% de descuento.'
+      :'Te faltan '+(c.free_at-c.cuts)+' corte(s) para llegar al gratis.';
+  };
+})();
+</script>`;
+
+// Mismo formato de teléfono que usa worker.js
+function telefono(raw) {
+  let d = String(raw || '').replace(/\D/g, '').replace(/^00/, '');
+  if (d.startsWith('54')) d = d.slice(2);
+  d = d.replace(/^0/, '');
+  if (d.length === 11 && d[0] === '9') d = d.slice(1);
+  if (d.length === 12) for (const k of [3, 2, 4]) if (d.slice(k, k + 2) === '15') { d = d.slice(0, k) + d.slice(k + 2); break; }
+  return '549' + d;
+}
 
 export default {
   async fetch(req, env, ctx) {
@@ -187,10 +215,17 @@ export default {
     if (p === '/api/card') {
       const headers = new Headers(req.headers);
       headers.set('cf-connecting-ip', (req.headers.get('cf-connecting-ip') || '') + '#' + Math.floor(Math.random() * 3));
+      const copia = req.clone();
       const r = await base.fetch(new Request(req, { headers }), env, ctx);
       if (!r.ok) return r;
       const d = await r.json();
       d.cuts = vuelta(d.cuts, d.free_at);
+      // Con 9 sellos y un turno ya aceptado, muestra 10
+      if (d.cuts === d.free_at - 1) {
+        const b = await copia.json().catch(() => ({}));
+        const hay = await env.DB.prepare("SELECT 1 FROM bookings b JOIN customers c ON c.id=b.customer_id WHERE c.phone=? AND b.status='confirmado' LIMIT 1").bind(telefono(b.phone)).first();
+        if (hay) d.cuts = d.free_at;
+      }
       return Response.json(d, r);
     }
 
@@ -200,7 +235,9 @@ export default {
       if (!r.ok) return r;
       const d = await r.json();
       const fila = await env.DB.prepare("SELECT value FROM settings WHERE key='loyalty_free_at'").first();
-      d.items.forEach(c => { c.cuts = vuelta(c.cuts, +(fila && fila.value) || 10); });
+      const max = +(fila && fila.value) || 10;
+      const aceptados = new Set((await env.DB.prepare("SELECT DISTINCT customer_id AS id FROM bookings WHERE status='confirmado'").all()).results.map(x => x.id));
+      d.items.forEach(c => { c.cuts = vuelta(c.cuts, max); if (c.cuts === max - 1 && aceptados.has(c.id)) c.cuts = max; });
       return Response.json(d, r);
     }
 
@@ -220,6 +257,9 @@ export default {
     if (p === '/admin') html = html.replace('</head>', () => '<link rel="manifest" href="/admin.webmanifest"></head>').replace('</body>', () => BOTON + RESUMEN + '</body>');
     if (p === '/admin') html = html.replace("h('div',{class:'acts'},acts));", () =>
       "b.status==='pendiente'?h('div',{class:'muted'},'Enviada: '+new Intl.DateTimeFormat('es-AR',{timeZone:'America/Argentina/San_Juan',weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(b.created_at))):null,h('div',{class:'acts'},acts));");
+    if (p === '/') html = html.replace('</body>', () => TARJETA + '</body>');
+    if (p === '/admin') html = html.replace("const reward=c.cuts>=+S.loyalty_free_at?'Corte gratis':c.cuts>=+S.loyalty_discount_at?S.loyalty_discount_pct+'% de descuento':'';", () =>
+      "const reward=c.cuts>=+S.loyalty_free_at?'Corte gratis':c.cuts+1===+S.loyalty_free_at?'Próximo corte: GRATIS':c.cuts+1===+S.loyalty_discount_at?'Próximo corte: '+S.loyalty_discount_pct+'% de descuento':'';");
     return new Response(html, res);
   }
 };
